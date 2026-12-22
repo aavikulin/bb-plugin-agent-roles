@@ -90,4 +90,4 @@ function RolePicker() {
     {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
   </div>;
 }
-export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["thread", "new-thread"], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "Users", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RolePicker }] }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "Users", path: "roles", component: RolesPage }); });
+export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["thread", "new-thread"], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "UserRound", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RolePicker }] }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "UserRound", path: "roles", component: RolesPage }); });

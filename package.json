@@ -16,7 +16,7 @@
     "name": "Agent Roles",
     "description": "Manage a catalogue of agent roles and instructions.",
     "branding": {
-      "icon": "Users"
+      "icon": "UserRound"
     },
     "server": "./server.ts",
     "app": "./app.tsx"
