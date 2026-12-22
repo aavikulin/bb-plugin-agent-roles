@@ -30,6 +30,33 @@ export default async function plugin(bb: BbPluginApi) {
   let assignments = (await bb.storage.kv.get<Record<string, string>>("assignments")) ?? {};
   const cachedRoles = new Map<string, Role>();
   for (const id of await readIds()) { const role = await bb.storage.kv.get<Role>(`role:${id}`); if (role) cachedRoles.set(id, role); }
+  bb.ui.registerMentionProvider({
+    id: "role", label: "Роли", search: () => [],
+    resolve: id => {
+      const role = cachedRoles.get(id);
+      if (!role) throw new Error("Роль не найдена. Выберите другую роль.");
+      return { context: `Role: ${role.name}\n\n${role.instructions}` };
+    },
+  });
+  bb.experimental_hooks.on("message.dispatch", async ctx => {
+    if (ctx.thread.status !== "pending") return { action: "proceed" };
+    const ids = ctx.input.blocks.flatMap(block => block.type === "text" ? block.mentions.flatMap(mention => {
+      const resource = mention.resource;
+      return resource.kind === "plugin" && resource.pluginId === "agent-roles" && resource.itemId.startsWith("role:") ? [resource.itemId.slice(5)] : [];
+    }) : []);
+    if (!ids.length) return { action: "proceed" };
+    if (new Set(ids).size !== 1) return { action: "reject", message: "Выберите одну роль для нового диалога." };
+    return serialized(async () => {
+      if (!cachedRoles.has(ids[0])) return { action: "reject" as const, message: "Роль не найдена. Выберите другую роль." };
+      if (!assignments[ctx.thread.id]) {
+        const next = { ...assignments, [ctx.thread.id]: ids[0] };
+        await bb.storage.kv.set("assignments", next);
+        assignments = next;
+        bb.realtime.publish("roles-changed", {});
+      }
+      return { action: "proceed" as const };
+    });
+  });
   bb.agents.configure(ctx => {
     const role = cachedRoles.get(assignments[ctx.thread.id]);
     return { tools: [], skills: [], ...(role ? { instructions: `Role: ${role.name}\n\n${role.instructions}` } : {}) };

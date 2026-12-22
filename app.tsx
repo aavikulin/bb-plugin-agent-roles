@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { definePluginApp, useRealtime, useRpc, useComposer } from "@get-bb/plugin-sdk/app";
 import type { Role, rpcContract } from "./server";
 import { Icon } from "./components/ui/icon";
-import * as Popover from "@radix-ui/react-popover";
-import { usePortalScopeProps } from "./lib/portal-scope";
 
 const empty: Role = { id: "", name: "", description: "", instructions: "" };
 function RolesPage() {
@@ -41,40 +39,55 @@ function RolesPage() {
     </form>
   </div></div>;
 }
-function RolePicker({ menu = false, onChosen }: { menu?: boolean; onChosen?: () => void }) {
+function RolePicker() {
   const composer = useComposer();
-  const [open, setOpen] = useState(false);
-  const portalScope = usePortalScopeProps();
   const rpc = useRpc<typeof rpcContract>();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
+  const isNew = composer.scope.kind === "new-thread";
   const [roles, setRoles] = useState<Role[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [error, setError] = useState("");
   const refresh = useCallback(() => {
-    if (!threadId) return;
-    Promise.all([rpc.call("list"), rpc.call("selection", {threadId})]).then(([catalog, selection]) => {
-      setRoles(catalog.roles); setSelected(selection.roleId ?? "");
+    if (!threadId && !isNew) return;
+    Promise.all([rpc.call("list"), threadId ? rpc.call("selection", {threadId}) : Promise.resolve(null)]).then(([catalog, selection]) => {
+      setRoles(catalog.roles); if (selection) setSelected(selection.roleId ?? "");
     }, e => setError(String(e)));
-  }, [rpc, threadId]);
+  }, [rpc, threadId, isNew]);
   useEffect(refresh, [refresh]);
   useRealtime("roles-changed", refresh);
-  if (!threadId) return null;
-  if (!menu) return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild><button type="button" title="Инструкции роли применяются при следующем запуске сессии агента" aria-label="Выбрать роль агента" className="inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-    <span>Роль:</span><span>{roles.find(role => role.id === selected)?.name ?? "Без роли"}</span><Icon name="ChevronDown" className="size-3" />
-  </button></Popover.Trigger><Popover.Portal><Popover.Content {...portalScope} side="top" align="start" sideOffset={4} collisionPadding={8} className="z-50 rounded-md border border-border bg-popover shadow-md outline-none"><RolePicker menu onChosen={() => setOpen(false)} /></Popover.Content></Popover.Portal></Popover.Root>;
+  if (!threadId && !isNew) return null;
+  const roleMentions = composer.draft.mentions.filter(m => m.kind === "plugin" && m.pluginId === "agent-roles" && m.provider === "role");
+  const selectedId = isNew ? (roleMentions[0]?.kind === "plugin" ? roleMentions[0].id : "") : selected;
   const options = [{ id: "", name: "Без роли" }, ...roles];
   return <div className="min-w-36 p-1 text-xs text-popover-foreground">
     <div role="group" aria-label="Роль агента" className="max-h-72 overflow-y-auto">
       {options.map(option => <button key={option.id} type="button" onClick={() => {
         const roleId = option.id || null;
-        rpc.call("select", {threadId, roleId}).then(() => { setSelected(option.id); setError(""); if (onChosen) onChosen(); else composer.experimental_closePopup(); }, e => setError(String(e)));
+        if (isNew) {
+          try {
+            composer.replace(current => {
+              const removed = current.mentions.filter(m => m.kind === "plugin" && m.pluginId === "agent-roles" && m.provider === "role").sort((a, b) => a.from - b.from);
+              let text = current.text;
+              for (const m of [...removed].reverse()) text = text.slice(0, m.from) + text.slice(m.to);
+              const mentions = current.mentions.filter(m => !removed.includes(m)).map(m => {
+                const shift = removed.filter(r => r.to <= m.from).reduce((sum, r) => sum + r.to - r.from, 0);
+                return { ...m, from: m.from - shift, to: m.to - shift };
+              });
+              return { text, mentions };
+            });
+            if (roleId) composer.insert([{ provider: "role", id: roleId, label: `Роль: ${option.name}` }, " "], { at: "end" });
+            setError(""); composer.experimental_closePopup();
+          } catch (e) { setError(String(e)); }
+          return;
+        }
+        if (!threadId) return;
+        rpc.call("select", {threadId, roleId}).then(() => { setSelected(option.id); setError(""); composer.experimental_closePopup(); }, e => setError(String(e)));
       }} className="flex min-h-6 w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none">
-        <span className="w-3.5 shrink-0">{selected === option.id && <Icon name="Check" className="size-3.5" />}</span><span>{option.name}</span>
+        <span className="w-3.5 shrink-0">{selectedId === option.id && <Icon name="Check" className="size-3.5" />}</span><span>{option.name}</span>
       </button>)}
     </div>
     <p className="border-t border-border px-1.5 pt-1.5 pb-0.5 text-xs text-muted-foreground">Со следующей сессии</p>
     {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
   </div>;
 }
-function RoleMenu() { return <RolePicker menu />; }
-export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["thread"], actions: [{ id: "select-role", component: RolePicker }], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "Users", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RoleMenu }] }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "Users", path: "roles", component: RolesPage }); });
+export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["thread", "new-thread"], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "Users", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RolePicker }] }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "Users", path: "roles", component: RolesPage }); });
