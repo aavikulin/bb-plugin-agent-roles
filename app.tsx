@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { definePluginApp, useRealtime, useRpc, useComposer } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { definePluginApp, useRealtime, useRpc, useComposer, experimental_DetailRow as DetailRow } from "@get-bb/plugin-sdk/app";
 import type { Role, rpcContract } from "./server";
 import { Icon } from "./components/ui/icon";
 
@@ -38,6 +38,23 @@ function RolesPage() {
       <button disabled={saving} className="rounded border border-border px-3 py-2">Сохранить</button>{" "}<button type="button" className="px-3 py-2" onClick={() => { setRole(empty); setOriginal(null); }}>Очистить</button>
     </form>
   </div></div>;
+}
+function RoleInfo({ threadId }: { threadId: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [role, setRole] = useState<{ threadId: string; name: string } | null>(null);
+  const request = useRef(0);
+  const refresh = useCallback(() => {
+    const current = ++request.current;
+    if (!threadId) { setRole(null); return; }
+    Promise.all([rpc.call("list"), rpc.call("selection", { threadId })]).then(([catalog, selection]) => {
+      if (current !== request.current) return;
+      const found = catalog.roles.find(item => item.id === selection.roleId);
+      setRole(found ? { threadId, name: found.name } : null);
+    }, () => { if (current === request.current) setRole(null); });
+  }, [rpc, threadId]);
+  useEffect(() => { refresh(); return () => { request.current++; }; }, [refresh]);
+  useRealtime("roles-changed", refresh);
+  return <DetailRow label="Назначенная роль" icon="UserRound"><span title="Роль текущей сессии может отличаться от сохранённого назначения">{role?.threadId === threadId ? role.name : "Не определена"}</span></DetailRow>;
 }
 function RolePicker() {
   const composer = useComposer();
@@ -90,4 +107,4 @@ function RolePicker() {
     {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
   </div>;
 }
-export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["thread", "new-thread"], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "UserRound", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RolePicker }] }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "UserRound", path: "roles", component: RolesPage }); });
+export default definePluginApp(app => { app.composer.customize({ id: "role-picker", scopes: ["new-thread"], plusMenu: [{ id: "role-menu", label: "Выбрать роль", icon: "UserRound", run: ({ composer }) => { composer.experimental_openPopup("role-popup"); } }], experimental_popups: [{ id: "role-popup", label: "Выбор роли агента", component: RolePicker }] }); app.slots.experimental_threadInfoRow({ id: "role-info", group: "1_thread", component: RoleInfo }); app.slots.navPanel({ id: "roles", title: "Agent Roles", icon: "UserRound", path: "roles", component: RolesPage }); });
