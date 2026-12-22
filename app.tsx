@@ -54,7 +54,7 @@ function RoleInfo({ threadId }: { threadId: string }) {
   }, [rpc, threadId]);
   useEffect(() => { refresh(); return () => { request.current++; }; }, [refresh]);
   useRealtime("roles-changed", refresh);
-  return <DetailRow label="Назначенная роль" icon="UserRound"><span title="Роль текущей сессии может отличаться от сохранённого назначения">{role?.threadId === threadId ? role.name : "Не определена"}</span></DetailRow>;
+  return <DetailRow label="Роль" icon="UserRound"><span title="Роль текущей сессии может отличаться от сохранённого назначения">{role?.threadId === threadId ? role.name : "Не определена"}</span></DetailRow>;
 }
 function RolePicker() {
   const composer = useComposer();
