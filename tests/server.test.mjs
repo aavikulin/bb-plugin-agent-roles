@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../server.ts';
 
-async function start(store) {
+async function start(store, tasks) {
   let handlers;
   let configure;
   let dispatch;
   let mention;
   const bb = {
+    log: { warn() {} },
+    sdk: { plugins: { callRpc: async ({pluginId, method, input, outputSchema}) => {
+      assert.equal(pluginId, 'tasks');
+      return outputSchema.parse(await tasks(method, input));
+    } } },
     storage: { kv: {
       get: async key => structuredClone(store.get(key)),
       set: async (key, value) => { store.set(key, structuredClone(value)); },
@@ -95,4 +100,96 @@ test('missing role mention rejects dispatch rather than silently losing role', a
   const ctx = { thread: { id: 'new-thread', status: 'pending' }, input: { blocks: [{ type: 'text', mentions: [{ resource: { kind: 'plugin', pluginId: 'agent-roles', itemId: 'role:missing' } }] }] } };
   assert.equal((await first.dispatch(ctx)).action, 'reject');
   assert.throws(() => first.mention.resolve('missing'), /не найдена/);
+});
+
+const review = { id: 'code-reviewer', name: 'Code Reviewer', description: '', instructions: 'Review only.' };
+function delegation() {
+  return {
+    thread: { id: 'thr_worker', status: 'pending' },
+    project: { id: 'proj_test' },
+    origin: 'plugin', originPluginId: 'tasks',
+    input: { blocks: [], text: '# JOB-2 · Test\n\n## Description\n\nrole:code-reviewer\n# JOB-1 · Another task' },
+  };
+}
+
+async function setupTasks(labelIds, parent = null) {
+  const projectId = 'tracker';
+  const store = new Map();
+  const requests = [];
+  const task = { id: 'child', key: 'JOB-2', projectId, labelIds, parentTaskId: parent ? 'parent' : null };
+  const replies = {
+    getTaskByKey: { task },
+    getTask: { task: { id: 'parent', key: 'JOB-1', projectId, labelIds: parent, parentTaskId: null } },
+    listProjects: { projects: [{ id: projectId, linkedBbProjectId: 'proj_test' }] },
+    listLabels: { labels: ['bug', 'role:developer', 'role:code-reviewer', 'role:gone', 'role:'].map(name =>
+      ({ id: 'id-' + name, projectId, name })) },
+  };
+  const api = await start(store, (method, input) => {
+    requests.push({ method, input });
+    return replies[method];
+  });
+  for (const role of [developer, review]) await api.handlers.save({ mode: 'create', role });
+  return { ...api, store, requests, replies };
+}
+
+test('Tasks delegation persists the role before configuration and keeps it on queued retries', async () => {
+  const api = await setupTasks(['id-bug', 'id-role:developer']);
+  const ctx = delegation();
+  assert.equal((await api.dispatch(ctx)).action, 'proceed');
+  assert.deepEqual(api.requests[0], { method: 'getTaskByKey', input: { taskKey: 'JOB-2' } });
+  assert.match(api.instructions(ctx.thread.id), /Build software/);
+  api.replies.getTaskByKey.task.labelIds = ['id-role:code-reviewer'];
+  const restarted = await start(api.store);
+  assert.equal((await restarted.dispatch(ctx)).action, 'proceed');
+  assert.equal((await restarted.handlers.selection({ threadId: ctx.thread.id })).roleId, developer.id);
+});
+
+test('a subtask inherits only without a role label, its own role overrides the parent', async () => {
+  const api = await setupTasks(['id-bug'], ['id-role:developer']);
+  const ctx = delegation();
+  assert.equal((await api.dispatch(ctx)).action, 'proceed');
+  assert.match(api.instructions(ctx.thread.id), /Build software/);
+  assert.deepEqual(api.requests.at(-1), { method: 'getTask', input: { taskId: 'parent' } });
+  const override = await setupTasks(['id-role:code-reviewer'], ['id-role:developer']);
+  assert.equal((await override.dispatch(ctx)).action, 'proceed');
+  assert.match(override.instructions(ctx.thread.id), /Review only/);
+  assert.ok(!override.requests.some(r => r.method === 'getTask'));
+});
+
+test('only pending Tasks delegations look up roles, text alone never assigns one', async () => {
+  const api = await setupTasks(['id-bug']);
+  const ctx = delegation();
+  for (const change of [{origin:'user', originPluginId:null}, {originPluginId:'other'}, {thread:{...ctx.thread, status:'active'}}]) {
+    assert.equal((await api.dispatch({ ...ctx, ...change })).action, 'proceed');
+  }
+  assert.equal(api.requests.length, 0);
+  assert.equal((await api.dispatch(ctx)).action, 'proceed');
+  assert.equal(api.instructions(ctx.thread.id), undefined);
+});
+
+test('multiple, missing or malformed roles stop delegation without falling back to the parent', async () => {
+  for (const [ids, message] of [
+    [['id-role:developer', 'id-role:code-reviewer'], /одну метку/],
+    [['id-role:gone'], /gone/],
+    [['id-role:'], /Исправьте/],
+    [['deleted-label'], /изменились/],
+  ]) {
+    const api = await setupTasks(ids, ['id-role:developer']);
+    const result = await api.dispatch(delegation());
+    assert.equal(result.action, 'reject');
+    assert.match(result.message, message);
+    assert.equal(api.store.has('assignments'), false);
+  }
+});
+
+test('wrong project, invalid parent, changed prompt and RPC failure cannot assign a role', async () => {
+  const api = await setupTasks([], ['id-role:developer']);
+  const ctx = delegation();
+  assert.equal((await api.dispatch({ ...ctx, project: { id: 'proj_wrong' } })).action, 'reject');
+  assert.equal((await api.dispatch({ ...ctx, input: { text: 'skip\n' + ctx.input.text, blocks: [] } })).action, 'reject');
+  api.replies.getTask.task.projectId = 'another';
+  assert.equal((await api.dispatch(ctx)).action, 'reject');
+  api.replies.listLabels = {};
+  assert.equal((await api.dispatch(ctx)).action, 'reject');
+  assert.equal(api.store.has('assignments'), false);
 });
